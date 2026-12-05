@@ -3504,5 +3504,184 @@ loadLoginDropdowns();
   if(ios && !standalone){ var h = document.getElementById('pwa-ios'); if(h) h.classList.add('show'); }
 })();
 </script>
+<!-- ═══ EVENT REVIEW · Reward Points TRIAL (self-contained; does not touch check-in or Backstage) ═══ -->
+<style>
+.er-crew{background:var(--dk2);border:1px solid var(--border);border-radius:15px;padding:.9rem 1rem;margin-bottom:.8rem}
+.er-crew.lk{border-color:rgba(70,190,126,.35)}
+.er-head{display:flex;align-items:center;gap:8px;margin-bottom:.55rem}
+.er-name{font-weight:600;font-size:15px;flex:1}
+.er-sub{font-size:11px;color:var(--muted);font-weight:400}
+.er-tot{font-family:var(--ff);font-weight:700;font-size:18px;color:var(--gold);white-space:nowrap}
+.er-tot small{font-size:12px;color:var(--muted)}
+.er-tot.p{font-family:var(--fb);font-size:11px;font-weight:600;color:var(--amber);background:var(--amber-dim);padding:4px 9px;border-radius:20px}
+.er-row{display:flex;align-items:center;gap:6px;padding:7px 0;border-top:1px solid var(--border)}
+.er-lbl{flex:1;font-size:13px;line-height:1.25}.er-lbl small{display:block;color:var(--muted);font-size:11px;margin-top:1px}
+.er-taps{display:flex;gap:4px}
+.er-t{min-width:40px;height:40px;border-radius:10px;border:1px solid var(--border2);background:var(--dk3);color:var(--text);font-size:15px;font-weight:600;cursor:pointer;font-family:var(--fb)}
+.er-t.pd{min-width:50px;font-size:10px;font-weight:500;color:var(--muted)}
+.er-t.on{background:var(--gold);color:var(--dk);border-color:var(--gold)}
+.er-t.on.pd{background:var(--amber-dim);color:var(--amber);border-color:var(--amber)}
+.er-t:disabled{cursor:default;opacity:.55}.er-t.on:disabled{opacity:1}
+.er-lock{font-size:11px;color:var(--green);margin-top:.5rem;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.er-bar{position:sticky;bottom:0;background:var(--dk);padding:.75rem 0 calc(.75rem + env(safe-area-inset-bottom));display:flex;gap:8px;border-top:1px solid var(--border);margin-top:.5rem;z-index:5}
+.er-bar .btn{flex:1;padding:14px;font-size:15px}
+.er-note{font-size:12px;color:var(--muted);margin-bottom:.9rem;line-height:1.45}
+.er-sw{display:flex;align-items:center;gap:8px;background:var(--dk3);border:1px solid var(--border);border-radius:12px;padding:.6rem .8rem;margin-bottom:1rem;font-size:13px}
+.er-evlist button{display:block;width:100%;text-align:left;margin-bottom:.6rem}
+</style>
+<script>
+(function(){
+const ER_FN = SB_URL + '/functions/v1/event-review';
+const ER_CATS = [
+  {k:'ready_time', lbl:'Readiness · On time', max:1},
+  {k:'ready_groom',lbl:'Readiness · Uniform & hygiene', sub:'Uniform, grooming, personal hygiene', max:1},
+  {k:'setup',      lbl:'Bar setup & prep', sub:'Setup, mise en place, bar ready', max:2},
+  {k:'service',    lbl:'Drink service', sub:'Listens, follows recipe & measures, right drink', lblA:'Assigned support', subA:'Prep, ice, glassware, refills', max:2},
+  {k:'guest',      lbl:'Guest handling', sub:'Courteous & calm in the rush · Pending if no guest contact', max:2},
+  {k:'team',       lbl:'Teamwork', sub:'Helps others, flags problems, closes properly', max:2},
+];
+window.ER = {me:null, cur:null, edit:{}};
+
+async function erCall(action, extra){
+  const body = {action};
+  if(CU && CU.userType==='admin'){ body.admin_id=CU.id; body.admin_pass=CU.pass; }
+  else if(CU){ body.staff_id=CU.id; body.pin=CU.pin; }
+  Object.assign(body, extra||{});
+  try{
+    const r = await fetch(ER_FN,{method:'POST',headers:{'Content-Type':'application/json','apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY},body:JSON.stringify(body)});
+    let j={}; try{ j=await r.json(); }catch(e){}
+    return {ok:r.ok,status:r.status,data:j};
+  }catch(e){ return {ok:false,status:0,data:{error:'Network error. Check internet and try again.'}}; }
+}
+window.erCall = erCall;
+const erTotal = rv => { if(!rv) return null; let t=0; for(const c of ER_CATS){ const v=rv[c.k]; if(v===null||v===undefined) return null; t+=v; } return t; };
+const erTotHtml = rv => { const t=erTotal(rv); return t===null?'<span class="er-tot p">PENDING</span>':`<span class="er-tot">${t}<small>/10</small></span>`; };
+const erDate = d => d? new Date(d+'T00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}) : '';
+const erWhen = t => t? new Date(t).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}) : '';
+
+// ── Nav: add item only when the server says this login has something to see ──
+const _buildNav = buildNav;
+buildNav = function(){
+  _buildNav.apply(this, arguments);
+  erCall('whoami').then(res=>{
+    ER.me = res.ok ? res.data : null; if(!ER.me) return;
+    const nav = document.getElementById('mainnav'); if(!nav) return;
+    const add = (id,lbl)=>{ if(!nav.querySelector(`[data-page="${id}"]`)) nav.insertAdjacentHTML('beforeend',`<button class="ni" data-page="${id}" onclick="showPage('${id}')"><span class="ic">⭐</span><span>${lbl}</span></button>`); };
+    if(CU.userType==='admin' && (ER.me.master || (ER.me.scorer||[]).length)) add('evreview','Event Review');
+    if(CU.userType!=='admin' && (ER.me.crew||[]).length) add('myreview','My Review');
+    if(document.getElementById('evt-t')) erAddEvtButtons();
+  });
+};
+const _showPage = showPage;
+showPage = function(id){
+  if(id!=='evreview' && id!=='myreview') return _showPage.apply(this, arguments);
+  document.querySelectorAll('.ni').forEach(b=>b.classList.toggle('on', b.dataset.page===id));
+  const mc = document.getElementById('mc'); mc.innerHTML='<div class="loading">Loading</div>';
+  document.getElementById('sidebar')?.classList.remove('open');
+  window.scrollTo(0,0);
+  return id==='evreview' ? erListPage(mc) : erMyPage(mc);
+};
+
+// ── Admin: list of events open for review ──
+async function erListPage(mc){
+  const me = ER.me || (await erCall('whoami')).data || {};
+  const ids = me.scorer || [];
+  const evs = ids.length ? await sbGet('events',`id=in.(${ids.map(i=>'"'+i+'"').join(',')})&select=id,name,date,branch&order=date.desc`) : [];
+  mc.innerHTML = `<div class="ptitle">⭐ Event Review</div><div class="psub">Reward Points trial · score the crew who checked in.</div>
+  ${me.master?'<div class="er-note">Master: switch the trial ON for an event from <b>Events → ⭐ Review</b>.</div>':''}
+  <div class="er-evlist">${(evs||[]).length? evs.map(e=>`<button class="card" style="cursor:pointer;border-color:var(--border2)" onclick="erOpen('${e.id}')"><div style="font-weight:600">${e.name}</div><div class="er-sub">${erDate(e.date)} · ${e.branch}</div></button>`).join('') : '<div class="empty">No events are open for review right now.</div>'}</div>`;
+}
+
+// ── Admin: scoring screen for one event (phone-first) ──
+window.erOpen = async function(evId){
+  if(document.getElementById('modal-bg') && !document.getElementById('modal-bg').classList.contains('hidden')) closeModal();
+  document.querySelectorAll('.ni').forEach(b=>b.classList.toggle('on', b.dataset.page==='evreview'));
+  const mc = document.getElementById('mc'); mc.innerHTML='<div class="loading">Loading</div>'; window.scrollTo(0,0);
+  const me = (await erCall('whoami')).data || {}; ER.me = me;
+  const on = (me.on||[]).includes(evId);
+  const ev = ((await sbGet('events',`id=eq.${evId}&select=id,name,date,branch`))||[])[0] || {id:evId};
+  const sw = me.master ? `<div class="er-sw"><div style="flex:1">Reward Points trial for this event: <span class="b ${on?'bg':'ba'}">${on?'ON':'OFF'}</span></div><button class="btn bsm ${on?'':'btn-p'}" onclick="erSwitch('${evId}',${!on})">${on?'Turn OFF':'Turn ON'}</button></div>` : '';
+  if(!on){ mc.innerHTML = `<div class="ptitle">⭐ Event Review</div><div class="psub">${ev.name||''} · ${erDate(ev.date)} · ${ev.branch||''}</div>${sw}<div class="empty">The trial is OFF for this event.</div>`; return; }
+  const res = await erCall('roster',{event_id:evId});
+  if(!res.ok){ mc.innerHTML = `<div class="ptitle">⭐ Event Review</div>${sw}<div class="empty">${res.data.error||'Could not load'}</div>`; return; }
+  ER.cur = res.data; ER.edit = {}; ER.sw = sw;
+  ER.cur.crew.forEach(c=>{ c.locked = c.review?.status==='final'; c.review = c.review||{}; ER_CATS.forEach(k=>{ if(c.review[k.k]===undefined) c.review[k.k]=null; }); });
+  erRender();
+};
+window.erSwitch = async function(evId, enabled){
+  if(enabled && !confirm('Turn the Reward Points trial ON for this event?')) return;
+  const r = await erCall('trial_set',{event_id:evId, enabled});
+  if(!r.ok){ toast(r.data.error||'Could not update','er',5000); return; }
+  toast(enabled?'Trial ON for this event':'Trial OFF'); ER.me=null; erOpen(evId);
+};
+function erRender(){
+  const d = ER.cur, ev = d.event||{}, mc = document.getElementById('mc');
+  const open = d.crew.filter(c=>!c.locked).length;
+  mc.innerHTML = `<div class="ptitle">⭐ Event Review</div><div class="psub">${ev.name||''} · ${erDate(ev.date)} · ${ev.branch||''}</div>${ER.sw||''}
+  <div class="er-note">Tap a score for each item. <b>Pending</b> = not observed. A person <b>locks</b> once every item is scored${d.master?' (only you can correct a locked score)':' and can\'t be changed after saving'}.</div>
+  ${d.crew.length? d.crew.map(erCard).join('') : '<div class="empty">Nobody has marked attendance at this event yet. Crew appear here once they check in.</div>'}
+  ${d.crew.length && (open || Object.keys(ER.edit).length)?`<div class="er-bar"><button class="btn btn-p" id="er-save" onclick="erSave()">Save reviews</button></div>`:''}`;
+}
+function erCard(c){
+  const asst = c.kind==='assistant', ro = c.locked && !ER.edit[c.staff_id+'#fix'];
+  const r = c.review;
+  return `<div class="er-crew${c.locked?' lk':''}" id="er-c-${c.staff_id}"><div class="er-head"><div class="er-name">${c.name}<div class="er-sub">${c.role||''} · ${asst?'Assistant':'Bartender'}</div></div><span id="er-tot-${c.staff_id}">${erTotHtml(r)}</span></div>
+  ${ER_CATS.map(k=>{ const v=r[k.k]; const opts=k.max===1?[1,0]:[2,1,0];
+    return `<div class="er-row"><div class="er-lbl">${asst&&k.lblA?k.lblA:k.lbl}<small>${asst&&k.subA?k.subA:(k.sub||'')}</small></div><div class="er-taps">
+    ${opts.map(o=>`<button class="er-t${v===o?' on':''}" ${ro?'disabled':`onclick="erTap('${c.staff_id}','${k.k}',${o})"`}>${o}</button>`).join('')}
+    <button class="er-t pd${v===null?' on':''}" ${ro?'disabled':`onclick="erTap('${c.staff_id}','${k.k}',null)"`}>Pending</button></div></div>`; }).join('')}
+  ${c.locked?`<div class="er-lock">🔒 Locked${ER.cur.master&&r.scored_by_name?` · Scored by <b>${r.scored_by_name}</b> (${r.scored_by_role||''}) · ${erWhen(r.updated_at)}${r.corrected?' · <span style="color:var(--amber)">corrected</span>':''}`:''}
+    ${ER.cur.master&&ro?`<button class="btn bsm" style="margin-left:auto" onclick="erFix('${c.staff_id}')">✎ Correct</button>`:''}</div>`
+   : (ER.cur.master&&r.scored_by_name?`<div class="er-lock" style="color:var(--muted)">Last saved by <b>${r.scored_by_name}</b> · ${erWhen(r.updated_at)}</div>`:'')}</div>`;
+}
+window.erTap = function(sid,k,v){
+  const c = ER.cur.crew.find(x=>x.staff_id===sid); if(!c) return;
+  c.review[k]=v; ER.edit[sid]=true;
+  document.getElementById('er-c-'+sid).outerHTML = erCard(c);
+  const b=document.getElementById('er-save'); if(b) b.textContent=`Save reviews (${Object.keys(ER.edit).filter(x=>!x.includes('#')).length} changed)`;
+};
+window.erFix = function(sid){ ER.edit[sid+'#fix']=true; const c=ER.cur.crew.find(x=>x.staff_id===sid); document.getElementById('er-c-'+sid).outerHTML=erCard(c); if(!document.getElementById('er-save')) erRender(); };
+window.erSave = async function(){
+  const crew = ER.cur.crew.filter(c=>!c.locked || ER.edit[c.staff_id+'#fix']);
+  const fixes = crew.filter(c=>c.locked && ER.edit[c.staff_id]);
+  const willLock = crew.filter(c=>!c.locked && erTotal(c.review)!==null);
+  let reason='';
+  if(fixes.length){ reason = prompt(`Reason for correcting ${fixes.map(c=>c.name).join(', ')}:`)||''; if(!reason.trim()){ toast('Correction needs a reason','er'); return; } }
+  if(willLock.length && !confirm(`${willLock.map(c=>c.name).join(', ')} ${willLock.length>1?'are':'is'} fully scored and will be LOCKED.${ER.cur.master?'':' You cannot change them after this.'}\n\nSave now?`)) return;
+  const b=document.getElementById('er-save'); if(b){b.disabled=true;b.textContent='Saving…';}
+  const reviews = crew.map(c=>({staff_id:c.staff_id, ...Object.fromEntries(ER_CATS.map(k=>[k.k,c.review[k.k]]))}));
+  const res = await erCall('save',{event_id:ER.cur.event.id, reviews, reason});
+  if(res.ok){ confirmToast('Reviews saved',[`${res.data.saved} updated · ${res.data.locked} locked`]); erOpen(ER.cur.event.id); }
+  else { confirmToast('Reviews NOT saved',[res.data.error||'Try again'],'er'); if(b){b.disabled=false;b.textContent='Save reviews';} }
+};
+
+// ── Staff: ONLY their own final breakdown ──
+async function erMyPage(mc){
+  const res = await erCall('my');
+  const list = (res.ok && res.data.reviews) || [];
+  mc.innerHTML = `<div class="ptitle">⭐ My Review</div><div class="psub">Your event scores · Reward Points trial.</div>
+  ${!list.length?'<div class="empty">No event review for you yet.</div>':list.map(r=>`<div class="card">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:.6rem"><div style="flex:1;font-weight:600">${r.event?.name||''}<div class="er-sub">${erDate(r.event?.date)}</div></div>${r.status==='final'?erTotHtml(r.review):'<span class="er-tot p">BEING REVIEWED</span>'}</div>
+    ${r.status==='final'? ER_CATS.map(k=>`<div class="er-row"><div class="er-lbl">${k.lbl}</div><b>${r.review[k.k]}<span style="color:var(--muted);font-weight:400">/${k.max}</span></b></div>`).join('') : '<div class="er-note" style="margin:0">Your score will show here once your manager completes it.</div>'}
+  </div>`).join('')}`;
+}
+
+// ── Events page: ⭐ Review button (Master on every event; Admin/Manager on events that are ON) ──
+function erAddEvtButtons(){
+  if(!CU || CU.userType!=='admin' || !ER.me) return;
+  const can = new Set(ER.me.scorer||[]);
+  document.querySelectorAll('[id^="att-cnt-"]').forEach(td=>{
+    const id = td.id.slice(8); if(!(ER.me.master || can.has(id))) return;
+    const box = td.parentElement.querySelector('td:first-child');
+    if(box && !box.querySelector('.er-btn')) box.insertAdjacentHTML('beforeend',`<div style="margin-top:6px"><button class="btn bsm er-btn" onclick="erOpen('${id}')">⭐ Review${(ER.me.on||[]).includes(id)?' · ON':''}</button></div>`);
+  });
+}
+if(typeof loadEvtTable==='function'){
+  const _loadEvt = loadEvtTable;
+  loadEvtTable = async function(){ await _loadEvt.apply(this, arguments); if(!ER.me) ER.me = (await erCall('whoami')).data; erAddEvtButtons(); };
+}
+})();
+</script>
+<!-- ═══ /EVENT REVIEW ═══ -->
 </body>
 </html>
