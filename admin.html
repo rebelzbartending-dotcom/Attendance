@@ -1384,30 +1384,111 @@ async function delExt2(id){if(confirm('Remove?')){await sbDelete('outsourced',`i
 // ═══════════════════════════════════════════════════
 // APPROVALS
 // ═══════════════════════════════════════════════════
+// ── Same-day clash check: one staff, 2+ check-ins on one date ──
+function ensureClashCSS(){
+  if(document.getElementById('clash-css')) return;
+  const st=document.createElement('style'); st.id='clash-css';
+  st.textContent=`.clash-ic{display:inline-flex;align-items:center;gap:4px;background:rgba(220,60,60,.18);color:#ff6b6b;border:1px solid rgba(255,107,107,.55);border-radius:20px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;animation:clashP 1.6s ease-in-out infinite}
+@keyframes clashP{0%,100%{box-shadow:0 0 0 0 rgba(255,107,107,.45)}50%{box-shadow:0 0 0 4px rgba(255,107,107,0)}}
+tr.clash-row td{background:rgba(220,60,60,.08)} tr.clash-row td:first-child{box-shadow:inset 3px 0 0 #ff6b6b}
+.clash-box{margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(220,60,60,.10);border:1px solid rgba(255,107,107,.4);font-size:12px;line-height:1.5}
+.clash-box b{color:#ff6b6b}
+.clash-sum{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(220,60,60,.12);border:1px solid rgba(255,107,107,.45);font-size:13px}
+.clash-sum b{color:#ff6b6b}
+.rm-list{margin-top:14px;border-top:1px dashed var(--border2);padding-top:10px}
+.rm-list summary{cursor:pointer;font-size:12px;color:var(--muted)}
+.rm-row{display:flex;gap:10px;align-items:center;padding:6px 0;font-size:12px;border-bottom:1px solid var(--border)}
+.rm-row span{flex:1;text-decoration:line-through;opacity:.6}`;
+  document.head.appendChild(st);
+}
+// key "staff|date" -> rows (pending + approved, all branches)
+function buildClashMap(rows){
+  const m={}; const seen=new Set();
+  rows.forEach(r=>{ if(!r||seen.has(r.id)||r.status==='rejected') return; seen.add(r.id);
+    (m[r.staff_id+'|'+r.date]=m[r.staff_id+'|'+r.date]||[]).push(r); });
+  Object.keys(m).forEach(k=>{ if(m[k].length<2) delete m[k]; });
+  return m;
+}
+function clashOthers(a){ const L=(window.CLASH_MAP||{})[a.staff_id+'|'+a.date]; return L?L.filter(x=>x.id!==a.id):null; }
+function evNm(id){ const e=(window.CLASH_EV||{})[id]; return e&&e.name?e.name:id; }
+function clashText(a){
+  const o=clashOthers(a); if(!o) return '';
+  return 'Same day ('+a.date+') he is ALSO marked at: '+o.map(x=>evNm(x.event_id)+' ['+x.status+(x.time?' · '+x.time:'')+']').join(', ');
+}
+function showClash(attId){
+  const a=(window.CLASH_ROWS||{})[attId]; if(!a) return;
+  const nm=(window.STAFF_BY_ID&&window.STAFF_BY_ID[a.staff_id]?.name)||a.staff_id;
+  const all=(window.CLASH_MAP||{})[a.staff_id+'|'+a.date]||[a];
+  openModal('⚠ Same-day clash · '+nm, `
+    <div class="clash-box" style="margin:0 0 12px"><b>${nm} (${a.staff_id})</b> has <b>${all.length} check-ins on ${a.date}</b>. One person can normally work only one event a day &mdash; check selfie + GPS and keep only the real one.</div>
+    ${all.map(x=>`<div class="ev-row" style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)">
+      ${x.photo_url?`<img src="${x.photo_url}" style="width:56px;height:56px;border-radius:10px;object-fit:cover;border:2px solid var(--gold)">`:'<div style="width:56px;height:56px;border-radius:10px;background:var(--dk3)"></div>'}
+      <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">${evNm(x.event_id)}</div>
+        <div style="font-size:11px;color:var(--muted)">${x.time||''} · ${x.trip_type==='outstation'?'✈ Out':'In'} · <span class="b ${x.status==='approved'?'bg':'ba'}">${x.status}</span></div>
+        ${x.gps_lat?`<a href="https://www.google.com/maps?q=${x.gps_lat},${x.gps_lng}" target="_blank" style="color:var(--gold);font-size:11px">📍 Check location</a>`:'<span style="font-size:11px;color:var(--red)">No GPS</span>'}</div>
+      ${x.status==='approved'?`<button class="btn btn-d bsm" onclick="removeApproved('${x.id}')">✗ Remove</button>`
+        :`<button class="btn btn-d bsm" onclick="closeModal();rejAtt('${x.id}')">✗ Reject</button>`}
+    </div>`).join('')}
+    <div class="grow" style="margin-top:12px"><button class="btn bsm" onclick="closeModal()">Close</button></div>`);
+}
+async function removeApproved(id){
+  const a=(window.CLASH_ROWS||{})[id];
+  const nm=a?((window.STAFF_BY_ID&&window.STAFF_BY_ID[a.staff_id]?.name)||a.staff_id):'';
+  if(!confirm('Remove this APPROVED event'+(a?' ('+nm+' · '+evNm(a.event_id)+' · '+a.date+')':'')+'?\n\nIt will drop out of his pay. Nothing is deleted — you can ↩ Restore it below.')) return;
+  await sbPatch('attendance',`id=eq.${id}`,{status:'rejected'});
+  try{closeModal()}catch(e){}
+  toast('Removed from pay');
+  reloadApprovals();
+}
+async function restoreApproved(id){
+  await sbPatch('attendance',`id=eq.${id}`,{status:'approved'});
+  toast('Restored ✓'); reloadApprovals();
+}
 async function pgApprovals(el, month){
-  loading(el);
+  loading(el); ensureClashCSS();
   const br = myBranch();
   const selMonth = month || window.__navMonth || today().substring(0,7); window.__navMonth=null;
   const pendQ = (br?`branch=eq.${br}&`:'') + 'status=eq.pending&select=*';
   const apprQ = (br?`branch=eq.${br}&`:'') + `status=eq.approved&${monthRange(selMonth)}&select=*&order=date.desc&limit=100000`;
-  const [pend, appr] = await Promise.all([sbGet('attendance',pendQ), sbGet('attendance',apprQ)]);
+  const remQ  = (br?`branch=eq.${br}&`:'') + `status=eq.rejected&${monthRange(selMonth)}&select=*&order=date.desc&limit=500`;
+  const [pend, appr, rem] = await Promise.all([sbGet('attendance',pendQ), sbGet('attendance',apprQ), sbGet('attendance',remQ)]);
   const pending = Array.isArray(pend)?pend:[];
   const approved = Array.isArray(appr)?appr:[];
-  el.innerHTML = `<div class="ptitle">Approvals</div><div class="psub">Review event staff attendance. Pending shows all months &mdash; clear these first. Approved is month-wise.</div>
+  const removed = Array.isArray(rem)?rem:[];
+  // pull every pending/approved check-in on the same dates (any branch) so clashes with other events are caught
+  const dates=[...new Set([...pending,...approved].map(a=>a.date).filter(Boolean))];
+  let pool=[...pending,...approved];
+  if(dates.length){
+    const more=await sbGet('attendance',`status=in.(pending,approved)&date=in.(${dates.join(',')})&select=*&limit=100000`);
+    if(Array.isArray(more)) pool=pool.concat(more);
+  }
+  window.CLASH_MAP=buildClashMap(pool);
+  window.CLASH_ROWS={}; pool.concat(removed).forEach(r=>window.CLASH_ROWS[r.id]=r);
+  const evIds=[...new Set(pool.concat(removed).map(a=>a.event_id).filter(Boolean))];
+  window.CLASH_EV={};
+  if(evIds.length){
+    const ev=await sbGet('events',`id=in.(${evIds.map(encodeURIComponent).join(',')})&select=id,name,date`);
+    if(Array.isArray(ev)) ev.forEach(e=>window.CLASH_EV[e.id]=e);
+  }
+  const apprClash = approved.filter(a=>clashOthers(a));
+  const clashPeople = new Set(apprClash.map(a=>a.staff_id+'|'+a.date)).size;
+  const ic = a => clashOthers(a)?`<span class="clash-ic" title="${clashText(a).replace(/"/g,'&quot;')}" onclick="showClash('${a.id}')">⚠ ${clashOthers(a).length+1} events · same day</span>`:'';
+  el.innerHTML = `<div class="ptitle">Approvals</div><div class="psub">Review event staff attendance. Pending shows all months &mdash; clear these first. Approved is month-wise. <span style="color:#ff6b6b">⚠</span> = same staff checked in at 2+ events on one day &mdash; tap it to check.</div>
   <div class="card"><div class="ctitle">Pending (${pending.length})</div>
     ${!pending.length?'<div class="empty">✓ All caught up! No pending approvals.</div>':pending.map(a=>`
     <div style="padding:14px 0;border-bottom:1px solid var(--border)">
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start">
-        ${a.photo_url?`<img src="${a.photo_url}" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid var(--gold);flex-shrink:0">`:`<div class="av av-e" style="width:64px;height:64px;font-size:16px">${ini(a.staff_id)}</div>`}
+        ${a.photo_url?`<img src="${a.photo_url}" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid ${clashOthers(a)?'#ff6b6b':'var(--gold)'};flex-shrink:0">`:`<div class="av av-e" style="width:64px;height:64px;font-size:16px">${ini(a.staff_id)}</div>`}
         <div style="flex:1;min-width:150px">
-          <div style="font-weight:600;font-size:14px">${a.staff_id} <code>${a.id}</code></div>
-          <div style="font-size:12px;color:var(--muted);margin-top:3px">${a.role} · ${a.event_id} · ${a.date} · ${a.time}</div>
+          <div style="font-weight:600;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${a.staff_id} <code>${a.id}</code> ${ic(a)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:3px">${a.role} · ${evNm(a.event_id)} · ${a.date} · ${a.time}</div>
           <div style="font-size:12px;color:var(--muted)">${a.branch}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
             ${a.gps_lat?`<a href="https://www.google.com/maps?q=${a.gps_lat},${a.gps_lng}" target="_blank" style="text-decoration:none"><span class="b bg">📍 GPS: ${a.gps_lat},${a.gps_lng} (±${a.gps_acc}m)</span></a>`:`<span class="b br">No GPS</span>`}
             ${a.photo_url?`<span class="b bg">📷 Selfie ✓</span>`:`<span class="b br">No Photo</span>`}
             ${a.trip_type==='outstation'?`<span class="b ba">✈ Outstation${a.city?' · '+a.city:''}</span>`:`<span class="b bb">○ Instation</span>`}
           </div>
+          ${clashOthers(a)?`<div class="clash-box"><b>⚠ Check before approving:</b> ${clashText(a)}</div>`:''}
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;flex-shrink:0">
           <button class="btn btn-s bsm" onclick="apprAtt('${a.id}')">✓ Approve</button>
@@ -1419,16 +1500,21 @@ async function pgApprovals(el, month){
     ${pending.length>1?`<div class="grow"><button class="btn btn-s" onclick="apprAll()">✓ Approve All ${pending.length}</button></div>`:''}
   </div>
   <div class="card"><div class="frow-bar"><div class="ctitle" style="margin:0;flex:1">Approved &middot; ${fmtMonth(selMonth)}</div>${moBar('appr-mo',selMonth,'reloadApprovals')}</div>
-    <div class="tw"><table><thead><tr><th>Staff ID</th><th>Selfie</th><th>Event</th><th>Role</th><th>Date</th><th>Trip</th><th>Amount</th><th>GPS</th></tr></thead><tbody>
-    ${approved.map(a=>`<tr>
-      <td>${a.staff_id}</td>
+    ${clashPeople?`<div class="clash-sum">⚠ <span><b>${clashPeople} same-day clash${clashPeople>1?'es':''}</b> in ${fmtMonth(selMonth)} &mdash; ${apprClash.length} approved rows marked in red. Tap ⚠ to compare, then ✗ Remove the wrong one.</span></div>`:''}
+    <div class="tw"><table><thead><tr><th>Staff ID</th><th>Selfie</th><th>Event</th><th>Role</th><th>Date</th><th>Trip</th><th>Amount</th><th>GPS</th><th></th></tr></thead><tbody>
+    ${approved.map(a=>`<tr class="${clashOthers(a)?'clash-row':''}">
+      <td><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start">${a.staff_id}${ic(a)}</div></td>
       <td>${a.photo_url?`<img src="${a.photo_url}" style="width:28px;height:28px;border-radius:50%;object-fit:cover">`:'—'}</td>
-      <td><code>${a.event_id}</code></td><td>${a.role}</td><td>${a.date}</td>
+      <td><code title="${evNm(a.event_id).replace(/"/g,'&quot;')}">${a.event_id}</code></td><td>${a.role}</td><td>${a.date}</td>
       <td>${a.trip_type==='outstation'?`<span class="b ba">✈ Out</span>`:`<span class="b bb">In</span>`}</td>
       <td style="color:var(--gold);font-weight:600">${a.rate_applied!=null&&a.rate_applied!==''?'₹'+Number(a.rate_applied).toLocaleString():'—'}</td>
       <td>${a.gps_lat?`<a href="https://www.google.com/maps?q=${a.gps_lat},${a.gps_lng}" target="_blank" style="color:var(--gold);font-size:11px">📍 View</a>`:'—'}</td>
-    </tr>`).join('')||'<tr><td colspan="8" class="empty">No approved entries</td></tr>'}
+      <td><button class="btn btn-d bsm" title="Remove from pay (can restore)" onclick="removeApproved('${a.id}')">✗ Remove</button></td>
+    </tr>`).join('')||'<tr><td colspan="9" class="empty">No approved entries</td></tr>'}
     </tbody></table></div>
+    ${removed.length?`<details class="rm-list"><summary>Removed / rejected · ${fmtMonth(selMonth)} (${removed.length}) &mdash; tap to restore</summary>
+      ${removed.map(a=>`<div class="rm-row"><span>${a.staff_id} · ${evNm(a.event_id)} · ${a.date}</span><button class="btn bsm" onclick="restoreApproved('${a.id}')">↩ Restore</button></div>`).join('')}
+    </details>`:''}
   </div>`;
   const badge = document.getElementById('appr-badge');
   if(badge) badge.textContent = pending.length || '';
@@ -1451,6 +1537,7 @@ async function apprAtt(id){
   const rows = await sbGet('attendance',`id=eq.${id}&select=*`);
   const a = Array.isArray(rows) && rows[0];
   if(!a){toast('Record not found','er');return}
+  if(clashOthers(a) && !confirm('⚠ SAME-DAY CLASH\n\n'+clashText(a)+'\n\nApprove this one anyway?')) return;
   const tt = a.trip_type==='outstation' ? 'outstation' : 'instation';
   const mk = mkkey(a.date);
   let rate = await resolveRate(a.staff_id, mk, tt);
@@ -1476,14 +1563,16 @@ async function apprAll(){
   if(!Array.isArray(rows)||!rows.length){toast('Nothing pending','info');return}
   toast('Approving '+rows.length+'...','info',4000);
   let done=0, skipped=0;
+  let clash=0;
   for(const a of rows){
+    if(clashOthers(a)){ clash++; continue; }
     const tt = a.trip_type==='outstation' ? 'outstation' : 'instation';
     const rate = await resolveRate(a.staff_id, mkkey(a.date), tt);
     if(rate == null){ skipped++; continue; }
     await sbPatch('attendance',`id=eq.${a.id}`,{status:'approved',trip_type:tt,rate_applied:rate});
     done++;
   }
-  toast('Approved '+done+(skipped?' · '+skipped+' skipped (outstation rate not set — approve those one by one)':'')+' ✓', skipped?'info':'ok', skipped?7000:3000);
+  toast('Approved '+done+(skipped?' · '+skipped+' skipped (outstation rate not set — approve those one by one)':'')+(clash?' · '+clash+' held back (⚠ same-day clash — check one by one)':'')+' ✓', (skipped||clash)?'info':'ok', (skipped||clash)?8000:3000);
   reloadApprovals();
 }
 // ═══════════════════════════════════════════════════
