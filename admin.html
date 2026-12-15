@@ -1391,6 +1391,7 @@ function ensureClashCSS(){
   st.textContent=`.clash-ic{display:inline-flex;align-items:center;gap:4px;background:rgba(220,60,60,.18);color:#ff6b6b;border:1px solid rgba(255,107,107,.55);border-radius:20px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;animation:clashP 1.6s ease-in-out infinite}
 @keyframes clashP{0%,100%{box-shadow:0 0 0 0 rgba(255,107,107,.45)}50%{box-shadow:0 0 0 4px rgba(255,107,107,0)}}
 tr.clash-row td{background:rgba(220,60,60,.08)} tr.clash-row td:first-child{box-shadow:inset 3px 0 0 #ff6b6b}
+.shift-ic{display:inline-flex;align-items:center;gap:4px;background:rgba(227,184,95,.14);color:var(--gold);border:1px solid rgba(227,184,95,.45);border-radius:20px;padding:2px 8px;font-size:11px;font-weight:600;white-space:nowrap;cursor:help}
 .clash-box{margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(220,60,60,.10);border:1px solid rgba(255,107,107,.4);font-size:12px;line-height:1.5}
 .clash-box b{color:#ff6b6b}
 .clash-sum{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(220,60,60,.12);border:1px solid rgba(255,107,107,.45);font-size:13px}
@@ -1409,18 +1410,27 @@ function buildClashMap(rows){
   Object.keys(m).forEach(k=>{ if(m[k].length<2) delete m[k]; });
   return m;
 }
-function clashOthers(a){ const L=(window.CLASH_MAP||{})[a.staff_id+'|'+a.date]; return L?L.filter(x=>x.id!==a.id):null; }
+// Two check-ins at least SHIFT_GAP_HRS apart = genuine morning + evening shifts (amber info).
+// Closer than that (or time missing) = clash (red ⚠).
+const SHIFT_GAP_HRS = 5;
+function tMin(t){ if(!t) return null; const m=String(t).trim().match(/^(\d{1,2})[:.](\d{2})\s*(am|pm)?/i); if(!m) return null;
+  let h=+m[1]; const ap=(m[3]||'').toLowerCase(); if(ap==='pm'&&h<12)h+=12; if(ap==='am'&&h===12)h=0; return h*60+(+m[2]); }
+function farApart(a,b){ const x=tMin(a.time), y=tMin(b.time); return x!=null && y!=null && Math.abs(x-y) >= SHIFT_GAP_HRS*60; }
+function sameDayOthers(a){ const L=(window.CLASH_MAP||{})[a.staff_id+'|'+a.date]; return L?L.filter(x=>x.id!==a.id):null; }
+function clashOthers(a){ const o=sameDayOthers(a); if(!o) return null; const c=o.filter(x=>!farApart(a,x)); return c.length?c:null; }
+function shiftOthers(a){ if(clashOthers(a)) return null; const o=sameDayOthers(a); return o&&o.length?o:null; }
+function gapTxt(a,b){ const x=tMin(a.time),y=tMin(b.time); if(x==null||y==null) return 'time missing'; const d=Math.abs(x-y); return Math.floor(d/60)+'h'+(d%60?' '+(d%60)+'m':'')+' apart'; }
 function evNm(id){ const e=(window.CLASH_EV||{})[id]; return e&&e.name?e.name:id; }
 function clashText(a){
   const o=clashOthers(a); if(!o) return '';
-  return 'Same day ('+a.date+') he is ALSO marked at: '+o.map(x=>evNm(x.event_id)+' ['+x.status+(x.time?' · '+x.time:'')+']').join(', ');
+  return 'Same day ('+a.date+') he is ALSO marked at: '+o.map(x=>evNm(x.event_id)+' ['+x.status+(x.time?' · '+x.time:'')+' · '+gapTxt(a,x)+']').join(', ')+' — less than '+SHIFT_GAP_HRS+'h gap, cannot be two shifts';
 }
 function showClash(attId){
   const a=(window.CLASH_ROWS||{})[attId]; if(!a) return;
   const nm=(window.STAFF_BY_ID&&window.STAFF_BY_ID[a.staff_id]?.name)||a.staff_id;
-  const all=(window.CLASH_MAP||{})[a.staff_id+'|'+a.date]||[a];
+  const all=[a].concat(clashOthers(a)||[]);
   openModal('⚠ Same-day clash · '+nm, `
-    <div class="clash-box" style="margin:0 0 12px"><b>${nm} (${a.staff_id})</b> has <b>${all.length} check-ins on ${a.date}</b>. One person can normally work only one event a day &mdash; check selfie + GPS and keep only the real one.</div>
+    <div class="clash-box" style="margin:0 0 12px"><b>${nm} (${a.staff_id})</b> has <b>${all.length} check-ins on ${a.date}</b> less than ${SHIFT_GAP_HRS} hours apart &mdash; that cannot be two real shifts. Check selfie + GPS and keep only the real one.</div>
     ${all.map(x=>`<div class="ev-row" style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)">
       ${x.photo_url?`<img src="${x.photo_url}" style="width:56px;height:56px;border-radius:10px;object-fit:cover;border:2px solid var(--gold)">`:'<div style="width:56px;height:56px;border-radius:10px;background:var(--dk3)"></div>'}
       <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">${evNm(x.event_id)}</div>
@@ -1472,8 +1482,9 @@ async function pgApprovals(el, month){
   }
   const apprClash = approved.filter(a=>clashOthers(a));
   const clashPeople = new Set(apprClash.map(a=>a.staff_id+'|'+a.date)).size;
-  const ic = a => clashOthers(a)?`<span class="clash-ic" title="${clashText(a).replace(/"/g,'&quot;')}" onclick="showClash('${a.id}')">⚠ ${clashOthers(a).length+1} events · same day</span>`:'';
-  el.innerHTML = `<div class="ptitle">Approvals</div><div class="psub">Review event staff attendance. Pending shows all months &mdash; clear these first. Approved is month-wise. <span style="color:#ff6b6b">⚠</span> = same staff checked in at 2+ events on one day &mdash; tap it to check.</div>
+  const ic = a => clashOthers(a)?`<span class="clash-ic" title="${clashText(a).replace(/"/g,'&quot;')}" onclick="showClash('${a.id}')">⚠ ${clashOthers(a).length+1} events · same time</span>`
+    : shiftOthers(a)?`<span class="shift-ic" title="${('Genuine 2 shifts: also at '+shiftOthers(a).map(x=>evNm(x.event_id)+' '+(x.time||'')+' ('+gapTxt(a,x)+')').join(', ')).replace(/"/g,'&quot;')}">🕐 2 shifts · ${shiftOthers(a).map(x=>x.time||'').join(', ')}</span>`:'';
+  el.innerHTML = `<div class="ptitle">Approvals</div><div class="psub">Review event staff attendance. Pending shows all months &mdash; clear these first. Approved is month-wise. <span style="color:#ff6b6b">⚠</span> = same staff at 2 events less than ${SHIFT_GAP_HRS}h apart (fake?) &mdash; tap to check. <span style="color:var(--gold)">🕐 2 shifts</span> = ${SHIFT_GAP_HRS}h+ gap, genuine morning + evening.</div>
   <div class="card"><div class="ctitle">Pending (${pending.length})</div>
     ${!pending.length?'<div class="empty">✓ All caught up! No pending approvals.</div>':pending.map(a=>`
     <div style="padding:14px 0;border-bottom:1px solid var(--border)">
