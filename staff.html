@@ -428,12 +428,15 @@ function kpPickPhoto(input){
   };
   rd.readAsDataURL(file);
 }
+const TEE_SIZES=['XS','S','M','L','XL','XXL','3XL','4XL'];
 async function pgMyProfile(el){
   loading(el);
   window._kpPhoto = null;
   const res = await callKyc('get');
   const k = (res.ok && res.data && res.data.kyc) ? res.data.kyc : {};
   const photo = res.data && res.data.photo_url ? res.data.photo_url : null;
+  const tsr = await sbGet('staff',`id=eq.${encodeURIComponent(CU.id)}&select=tshirt_size`);
+  const tee = Array.isArray(tsr)&&tsr[0]&&tsr[0].tshirt_size ? tsr[0].tshirt_size : '';
   const v = x => (x===null||x===undefined) ? '' : String(x);
   el.innerHTML = `
   <div class="ptitle">My Profile</div>
@@ -457,6 +460,8 @@ async function pgMyProfile(el){
       <div class="ctitle">Personal</div>
       <div class="frow"><label>Full Name (as per Aadhaar)</label><input id="kp-name" value="${v(k.full_name)||CU.name}" placeholder="Full name"></div>
       <div class="frow"><label>Aadhaar Number</label><input id="kp-aadhaar" value="${v(k.aadhaar)}" placeholder="12-digit Aadhaar" inputmode="numeric" maxlength="14"></div>
+      <div class="frow"><label>T-shirt Size <span style="color:var(--red)">*</span></label><select id="kp-tee"><option value="">— Select your size —</option>${TEE_SIZES.map(z=>`<option ${z===tee?'selected':''}>${z}</option>`).join('')}</select>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">For your Rebelz uniform T-shirt. Pick the size you normally wear.</div></div>
 
       <div class="ctitle" style="margin-top:1rem">Emergency Contact</div>
       <div class="frow"><label>Emergency Phone</label><input id="kp-ephone" value="${v(k.emergency_phone)}" placeholder="e.g. 98765 43210" inputmode="tel"></div>
@@ -494,6 +499,8 @@ async function saveMyProfile(){
   if(aadhaar && !/^\d{12}$/.test(aadhaar)){ msg.textContent='Aadhaar must be exactly 12 digits.'; return; }
   if(acc && acc!==acc2){ msg.textContent='Account numbers do not match.'; return; }
   if(ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)){ msg.textContent='IFSC looks wrong (example: HDFC0001234).'; return; }
+  const tee = (document.getElementById('kp-tee')?.value||'');
+  if(!tee){ msg.textContent='Please select your T-shirt size.'; return; }
   if(!consent){ msg.textContent='Please tick the confirmation box before saving.'; return; }
   const btn = document.getElementById('kp-save');
   btn.disabled=true; const old=btn.textContent; btn.textContent='Saving...';
@@ -504,6 +511,7 @@ async function saveMyProfile(){
     consent:true
   };
   if(window._kpPhoto) payload.photo_b64 = window._kpPhoto;
+  const tr = await sbPatch('staff',`id=eq.${encodeURIComponent(CU.id)}`,{tshirt_size:tee});
   const res = await callKyc('save', payload);
   btn.disabled=false; btn.textContent=old;
   if(res.ok && res.data && res.data.ok){
@@ -558,6 +566,7 @@ async function viewStaffKyc(id){
     <div class="ctitle" style="font-size:12px;color:var(--gold-l)">👤 Personal</div>
     ${F('Full Name (Aadhaar)', val(k.full_name))}
     ${F('Aadhaar Number', kpRevealTag('mv-aad', k.aadhaar))}
+    ${F('👕 T-shirt Size', s.tshirt_size?`<b style="color:var(--gold)">${s.tshirt_size}</b>`:'<span style="color:var(--amber)">Not filled</span>')}
   </div>
   <div style="border-top:1px solid var(--border);padding-top:14px;margin-top:8px">
     <div class="ctitle" style="font-size:12px;color:var(--gold-l)">📞 Emergency Contact</div>
@@ -916,13 +925,14 @@ async function loadStaffTable(){
   const chip = id => KM[id]
     ? `<span class="b bg" style="font-size:10px">✓ On file</span>`
     : `<span class="b" style="font-size:10px;background:var(--amber-dim);color:var(--amber)">⏳ Pending</span>`;
-  el.innerHTML = `<table><thead><tr><th>Name</th><th>ID</th><th>Role</th><th>Branch</th><th>Type</th><th>Pay</th><th>KYC</th><th>Actions</th></tr></thead><tbody>
+  el.innerHTML = teeSummary(data) + `<table><thead><tr><th>Name</th><th>ID</th><th>Role</th><th>Branch</th><th>Type</th><th>Pay</th><th>KYC</th><th>👕 Tee</th><th>Actions</th></tr></thead><tbody>
   ${data.map(s=>`<tr>
     <td><div style="display:flex;align-items:center;gap:8px"><div class="av ${s.type==='regular'?'av-r':'av-e'}">${ini(s.name)}</div>${s.name}</div></td>
     <td><code>${s.id}</code></td><td>${s.role}</td><td>${s.branch}</td>
     <td><span class="b ${s.type==='regular'?'bg':'bb'}">${s.type==='regular'?'Regular':'Event'}</span></td>
     <td>${s.type==='regular'?'₹'+(s.salary||0).toLocaleString()+'/mo':'₹'+(s.rate||0).toLocaleString()+'/evt'}</td>
     <td>${chip(s.id)}</td>
+    <td>${teeChip(s)}</td>
     <td><div style="display:flex;gap:5px">
       <button class="btn bsm" style="background:var(--gold);color:var(--dk)" onclick="viewStaffKyc('${s.id}')">👁 View</button>
       <button class="btn bsm btn-b" onclick="editStaff('${s.id}')">Edit</button>
@@ -930,6 +940,56 @@ async function loadStaffTable(){
       <button class="btn bsm btn-d" onclick="rmStaff('${s.id}','${s.name}')">Remove</button>
     </div></td>
   </tr>`).join('')}</tbody></table>`;
+}
+// ── T-SHIRT SIZES (staff.tshirt_size) ──
+function teeChip(s){
+  return s.tshirt_size
+    ? `<span class="b bg" style="font-size:11px;cursor:pointer" title="Tap to change" onclick="setTee('${s.id}')">${s.tshirt_size}</span>`
+    : `<span class="b" style="font-size:10px;cursor:pointer;background:var(--amber-dim);color:var(--amber)" title="Tap to set" onclick="setTee('${s.id}')">— set</span>`;
+}
+function teeSummary(data){
+  const cnt={}; TEE_SIZES.forEach(z=>cnt[z]=0); let miss=0;
+  data.forEach(s=>{ if(s.tshirt_size&&cnt[s.tshirt_size]!=null) cnt[s.tshirt_size]++; else if(s.tshirt_size) cnt[s.tshirt_size]=(cnt[s.tshirt_size]||0)+1; else miss++; });
+  window.__TEE_DATA=data;
+  const pill=(l,v,c)=>`<div style="background:var(--dk3);border:1px solid var(--border2);border-radius:10px;padding:6px 10px;min-width:54px;text-align:center"><b style="display:block;font-size:17px;color:${c||'var(--gold)'}">${v}</b><small style="font-size:10px;color:var(--muted);letter-spacing:.05em">${l}</small></div>`;
+  return `<div style="margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:12px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div style="font-weight:600;flex:1">👕 T-shirt sizes <span style="font-size:11px;color:var(--muted);font-weight:400">· ${data.length} staff in this list</span></div>
+      <button class="btn bsm" onclick="copyTeeList()">📋 Copy for printer</button>
+      ${miss?`<button class="btn bsm" style="background:var(--amber-dim);color:var(--amber)" onclick="copyTeeMissing()">📋 Copy "not filled" names</button>`:''}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${Object.keys(cnt).filter(z=>cnt[z]||TEE_SIZES.includes(z)).map(z=>pill(z,cnt[z],cnt[z]?null:'var(--muted)')).join('')}${pill('Not filled',miss,miss?'var(--amber)':'var(--muted)')}</div>
+  </div>`;
+}
+function teeCopy(txt,msg){
+  const done=()=>toast(msg);
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done,()=>{prompt('Copy this:',txt)});
+  else prompt('Copy this:',txt);
+}
+function copyTeeList(){
+  const d=window.__TEE_DATA||[]; const g={};
+  d.filter(s=>s.tshirt_size).forEach(s=>(g[s.tshirt_size]=g[s.tshirt_size]||[]).push(s.name));
+  const order=TEE_SIZES.concat(Object.keys(g).filter(z=>!TEE_SIZES.includes(z)));
+  const total=d.filter(s=>s.tshirt_size).length;
+  let t='*REBELZ — T-shirt order*\n';
+  order.filter(z=>g[z]).forEach(z=>{ t+=`\n*${z} — ${g[z].length}*\n`+g[z].map(n=>'• '+n).join('\n')+'\n'; });
+  t+=`\n*Total: ${total}*`;
+  teeCopy(t,'Size list copied — paste in WhatsApp');
+}
+function copyTeeMissing(){
+  const m=(window.__TEE_DATA||[]).filter(s=>!s.tshirt_size);
+  const t='*T-shirt size pending* 👕\nPlease open the Rebelz Staff app → My Profile → select your T-shirt size → Save.\n\n'+m.map(s=>'• '+s.name+' ('+s.id+')').join('\n');
+  teeCopy(t,'Reminder copied — paste in staff WhatsApp group');
+}
+function setTee(id){
+  const s=(window.STAFF_BY_ID||{})[id]||{id,name:id};
+  openModal('👕 T-shirt size · '+(s.name||id),`<div style="font-size:12px;color:var(--muted);margin-bottom:12px">Current: <b style="color:var(--gold)">${s.tshirt_size||'not filled'}</b></div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">${TEE_SIZES.map(z=>`<button class="btn ${z===s.tshirt_size?'btn-p':''}" onclick="saveTee('${id}','${z}')">${z}</button>`).join('')}</div>
+    <div class="grow" style="margin-top:14px">${s.tshirt_size?`<button class="btn bsm btn-d" onclick="saveTee('${id}','')">Clear</button>`:''}<button class="btn bsm" onclick="closeModal()">Cancel</button></div>`);
+}
+async function saveTee(id,z){
+  await sbPatch('staff',`id=eq.${encodeURIComponent(id)}`,{tshirt_size:z||null});
+  closeModal(); toast(z?('Size set: '+z):'Size cleared'); loadStaffTable();
 }
 async function addStaff(){
   const name = document.getElementById('ns-name').value.trim();
